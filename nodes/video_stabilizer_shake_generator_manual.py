@@ -9,7 +9,7 @@ from typing import Any
 from comfy_api.latest import io
 
 from .shake_noise import STYLES, ShakeRecipe, generate_shake_motion_meta
-from .stabilizer_utils import _normalize_video_input
+from .stabilizer_utils import _normalize_video_input, _valid_fps
 
 JSONType = io.Custom("JSON")
 HANDHELD_DEFAULT = STYLES["handheld"]
@@ -183,7 +183,7 @@ class VideoStabilizerShakeGeneratorManual(io.ComfyNode):
             frame_count=len(context.frames),
             width=context.width,
             height=context.height,
-            fps=frame_rate,
+            fps=_valid_fps(frame_rate),
             amount=amount,
             speed=speed,
             seed=seed,

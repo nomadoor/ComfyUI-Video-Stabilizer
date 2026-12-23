@@ -176,6 +176,18 @@ def check_black_frame_keeps_mode(node_module: Any, frames: list[np.ndarray]) -> 
         raise AssertionError(f"{node_module.__name__}: a black frame changed the mode of other transitions: {modes}")
 
 
+def check_invalid_frame_rate_uses_default(node_module: Any, frames: list[np.ndarray]) -> None:
+    def stabilize(frame_rate: float) -> np.ndarray:
+        context = node_module._normalize_video_input(frames)
+        result = node_module._stabilize_frames(context, "crop_and_pad", "similarity", False, 1.0, 0.5, 0.6, (127, 127, 127), frame_rate)
+        return np.asarray(result.frames)
+
+    expected = stabilize(16.0)
+    for frame_rate in (0.0, -1.0, float("inf"), float("nan")):
+        if not np.array_equal(stabilize(frame_rate), expected):
+            raise AssertionError(f"{node_module.__name__}: frame_rate={frame_rate} does not fall back to 16 fps")
+
+
 def check_bright_frame_is_not_rescaled(node_module: Any, frames: list[np.ndarray]) -> None:
     frames = [frame * 0.9 for frame in frames]
     frames[1] = frames[1] * 2.0  # above 1.0, as an HDR image can be
@@ -268,6 +280,7 @@ def main() -> int:
         check_motion_apply_replays_stabilizer(module, frames, "crop_and_pad", "similarity")
         check_black_frame_keeps_mode(module, frames)
         check_bright_frame_is_not_rescaled(module, frames)
+        check_invalid_frame_rate_uses_default(module, frames)
 
     print("Crop aspect-ratio and no-padding checks passed for helper, Classic, and Flow.")
     return 0

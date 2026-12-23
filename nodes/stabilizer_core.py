@@ -24,6 +24,7 @@ from .stabilizer_utils import (
     _refine_no_padding_crop,
     _rescale_transform_to_full,
     _smooth_path,
+    _valid_fps,
     _working_estimation_size,
     FramingMode,
     StabilizationResult,
@@ -66,7 +67,7 @@ def stabilize_frames(
     backend_meta = backend_meta or {}
     frames = context.frames
     total_frames = len(frames)
-    fps_effective = float(max(1.0, frame_rate))
+    fps_effective = float(max(1.0, _valid_fps(frame_rate)))
     fps_requested = float(frame_rate)
 
     def _check_interrupt() -> None:

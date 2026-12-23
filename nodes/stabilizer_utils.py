@@ -31,6 +31,11 @@ class StabilizationResult:
     meta: Dict[str, Any]
 
 
+def _valid_fps(frame_rate: float) -> float:
+    """Linked inputs skip the widget's minimum, so an unusable rate falls back to the default."""
+    return float(frame_rate) if math.isfinite(frame_rate) and frame_rate > 0.0 else 16.0
+
+
 def _normalize_video_input(frames: Any) -> VideoContext:
     """Split a ComfyUI IMAGE batch ([N, H, W, C] float) into RGB frames.
 

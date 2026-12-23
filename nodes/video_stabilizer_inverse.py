@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from comfy_api.latest import ComfyExtension, io
+from comfy_api.latest import io
 
 from .motion_apply import apply_motion
 from .motion_meta import resolve_motion_meta
@@ -88,13 +88,6 @@ class VideoStabilizerInverse(io.ComfyNode):
             "note": "Restores original motion/canvas; pixels discarded by crop framing cannot be recovered.",
         }
 
-        video_payload = _reconstruct_video(result.frames, context)
+        video_payload = _reconstruct_video(result.frames)
         mask_payload = _convert_masks_for_output(result.masks)
         return io.NodeOutput(video_payload, mask_payload, result.meta)
-
-
-class VideoStabilizerInverseExtension(ComfyExtension):
-    """Extension entrypoint used by ComfyUI to discover the node."""
-
-    async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [VideoStabilizerInverse]

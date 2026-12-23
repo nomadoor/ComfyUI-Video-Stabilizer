@@ -51,7 +51,11 @@ def install_comfy_stubs() -> None:
             "update_absolute": lambda self, value, total=None, preview=None: None,
         },
     )
+    model_management = types.ModuleType("comfy.model_management")
+    model_management.throw_exception_if_processing_interrupted = lambda: None
+    comfy.model_management = model_management
     sys.modules["comfy"] = comfy
+    sys.modules["comfy.model_management"] = model_management
     sys.modules["comfy.utils"] = comfy_utils
 
 
@@ -161,6 +165,25 @@ def check_motion_apply_replays_stabilizer(
         raise AssertionError(f"{node_module.__name__} {framing_mode} replay mask drift: max_diff={max_diff:.9f}")
 
 
+def check_black_frame_keeps_mode(node_module: Any, frames: list[np.ndarray]) -> None:
+    """One featureless frame falls back to translation for its own transitions only."""
+    frames = [*frames[:2], np.zeros_like(frames[0]), *frames[2:]]
+    result = node_module._stabilize_frames(
+        node_module._normalize_video_input(frames), "crop_and_pad", "similarity", False, 1.0, 0.5, 0.6, (127, 127, 127), 24.0
+    )
+    modes = [entry["mode"] for entry in result.meta["estimated_motion"]["per_transition"]]
+    if modes[0] != "similarity" or set(modes[3:]) != {"similarity"}:
+        raise AssertionError(f"{node_module.__name__}: a black frame changed the mode of other transitions: {modes}")
+
+
+def check_bright_frame_is_not_rescaled(node_module: Any, frames: list[np.ndarray]) -> None:
+    frames = [frame * 0.9 for frame in frames]
+    frames[1] = frames[1] * 2.0  # above 1.0, as an HDR image can be
+    kept = node_module._normalize_video_input(frames).frames[1]
+    if not np.array_equal(kept, frames[1]):
+        raise AssertionError(f"{node_module.__name__}: a frame brighter than 1.0 was rescaled")
+
+
 def main() -> int:
     width, height = 121, 73
     deltas = [
@@ -170,7 +193,7 @@ def main() -> int:
         np.array([4.0, 1.0], dtype=np.float64),
         np.array([-2.5, -2.0], dtype=np.float64),
     ]
-    final_matrices, pre_crop_matrices, _, _, _, _, _, _, _ = _compute_crop_with_keep_fov_parametric(
+    final_matrices, pre_crop_matrices, _, _, _, _, _, _ = _compute_crop_with_keep_fov_parametric(
         _params_to_matrix,
         "translation",
         deltas,
@@ -179,7 +202,7 @@ def main() -> int:
         keep_fov_target=0.0,
         safety_margin_px=2.0,
     )
-    refined_matrices, content_masks, crop_origin, crop_size, coverage = _refine_no_padding_crop(
+    refined_matrices, crop_origin, crop_size, coverage = _refine_no_padding_crop(
         final_matrices,
         width,
         height,
@@ -198,8 +221,8 @@ def main() -> int:
     assert_close("crop x shear", float(crop_matrix[0, 1]), 0.0)
     assert_close("crop y shear", float(crop_matrix[1, 0]), 0.0)
 
-    for index, (matrix, content_mask) in enumerate(zip(refined_matrices, content_masks, strict=True)):
-        expected_mask = cv2.warpPerspective(
+    def content_mask(matrix: np.ndarray) -> np.ndarray:
+        return cv2.warpPerspective(
             np.ones((height, width), dtype=np.float32),
             matrix,
             (width, height),
@@ -207,7 +230,9 @@ def main() -> int:
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=0.0,
         )
-        if float(np.min(expected_mask)) <= 0.5 or float(np.min(content_mask)) <= 0.5:
+
+    for index, matrix in enumerate(refined_matrices):
+        if float(np.min(content_mask(matrix))) <= 0.5:
             raise AssertionError(f"frame {index}: crop framing introduced padding")
 
     no_overlap_deltas = [
@@ -223,13 +248,13 @@ def main() -> int:
         keep_fov_target=0.0,
         safety_margin_px=2.0,
     )
-    no_overlap_matrices, _, no_overlap_masks, _, _, no_overlap_note, no_overlap_scale, _, _ = no_overlap
+    no_overlap_matrices, _, _, _, no_overlap_note, no_overlap_scale, _, _ = no_overlap
     assert_close("no-overlap stabilization scale", no_overlap_scale, 0.0)
     if no_overlap_note is None:
         raise AssertionError("no-overlap crop fallback must report why stabilization was disabled")
-    for index, (matrix, mask) in enumerate(zip(no_overlap_matrices, no_overlap_masks, strict=True)):
+    for index, matrix in enumerate(no_overlap_matrices):
         assert_close(f"no-overlap matrix {index} x scale", float(matrix[0, 0]), float(matrix[1, 1]))
-        if float(np.min(mask)) <= 0.5:
+        if float(np.min(content_mask(matrix))) <= 0.5:
             raise AssertionError(f"no-overlap frame {index}: fallback introduced missing content")
 
     install_comfy_stubs()
@@ -241,6 +266,8 @@ def main() -> int:
                 check_node_crop(module, frames, width, height, transform_mode, keep_fov)
         check_motion_apply_replays_stabilizer(module, frames, "expand", "similarity")
         check_motion_apply_replays_stabilizer(module, frames, "crop_and_pad", "similarity")
+        check_black_frame_keeps_mode(module, frames)
+        check_bright_frame_is_not_rescaled(module, frames)
 
     print("Crop aspect-ratio and no-padding checks passed for helper, Classic, and Flow.")
     return 0

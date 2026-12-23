@@ -112,7 +112,7 @@ Last updated: 2025‑11‑03 (UTC+9)
 
 ## 06. Failure & Fallback Policy
 
-* Low confidence: degrade `transform_mode` (perspective→similarity→translation)
+* Low confidence: degrade `transform_mode` (perspective→similarity→translation) for that transition only; the next one starts from the requested mode again
 * Monotonic growth of missing area: in `crop` clip zoom to max; in `crop_and_pad` push overflow to padding; in `expand` update bounding canvas
 * Long‑run divergence: auto‑increase lock/anchors internally or flag via `meta`
 

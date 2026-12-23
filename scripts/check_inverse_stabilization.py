@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate inverse stabilization helper behavior without importing ComfyUI."""
+"""Validate that Motion Apply restores stabilized frames, without importing ComfyUI."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from nodes.motion_apply import apply_motion  # noqa: E402
 from nodes.stabilizer_utils import (  # noqa: E402
-    _apply_inverse_stabilization,
     _build_stabilization_warp_meta,
     _compute_bounding_boxes,
     _ensure_rgb,
@@ -138,7 +138,7 @@ def main() -> int:
     source_frames = make_source_frames()
     stabilized_frames, meta = make_expand_stabilization(source_frames)
     context = _normalize_video_input(stabilized_frames)
-    result = _apply_inverse_stabilization(context, meta, (127, 127, 127))
+    result = apply_motion(context, meta, (127, 127, 127))
 
     restored = np.stack(result.frames, axis=0)
     masks = np.stack(result.masks, axis=0)
@@ -150,11 +150,8 @@ def main() -> int:
         raise AssertionError(f"unexpected dtypes: restored={restored.dtype}, masks={masks.dtype}")
 
     warp_meta = result.meta.get("stabilization_warp")
-    inverse_meta = result.meta.get("inverse_stabilization")
     if not isinstance(warp_meta, dict) or warp_meta.get("matrix_convention") != "source_to_stabilized":
         raise AssertionError("missing source_to_stabilized stabilization_warp metadata")
-    if not isinstance(inverse_meta, dict) or inverse_meta.get("matrix_convention") != "stabilized_to_source":
-        raise AssertionError("missing stabilized_to_source inverse metadata")
     if len(warp_meta.get("per_frame", [])) != len(source_frames):
         raise AssertionError("per-frame applied matrix count mismatch")
 
@@ -165,7 +162,7 @@ def main() -> int:
         raise AssertionError(f"inverse reconstruction drift too high: max={max_diff:.6f}, mean={mean_diff:.6f}")
 
     crop_frames, crop_meta = make_crop_stabilization(source_frames)
-    crop_result = _apply_inverse_stabilization(_normalize_video_input(crop_frames), crop_meta, (127, 127, 127))
+    crop_result = apply_motion(_normalize_video_input(crop_frames), crop_meta, (127, 127, 127))
     crop_masks = np.stack(crop_result.masks, axis=0)
     assert_shape("crop padding mask", crop_masks, (len(source_frames), source.shape[1], source.shape[2], 1))
     if float(np.max(crop_masks)) <= 0.0:

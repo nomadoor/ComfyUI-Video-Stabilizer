@@ -1,0 +1,7 @@
+# Files kept in git for development but left out of the Comfy Registry archive (comfy node publish).
+.claude/
+.github/
+.gitignore
+AGENTS.md
+docs/
+scripts/

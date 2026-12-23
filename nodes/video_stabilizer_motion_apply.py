@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from comfy_api.latest import ComfyExtension, io
+from comfy_api.latest import io
 from comfy.utils import ProgressBar
 
 from .motion_apply import apply_motion
@@ -124,13 +124,6 @@ class VideoStabilizerMotionApply(io.ComfyNode):
         )
         result.meta.setdefault("motion_apply", {})["motion_blur_quality"] = resolved_quality
         pbar.update_absolute(progress_total, progress_total)
-        video_payload = _reconstruct_video(result.frames, context)
+        video_payload = _reconstruct_video(result.frames)
         mask_payload = _convert_masks_for_output(result.masks)
         return io.NodeOutput(video_payload, mask_payload, result.meta)
-
-
-class VideoStabilizerMotionApplyExtension(ComfyExtension):
-    """Extension entrypoint used by ComfyUI to discover the node."""
-
-    async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [VideoStabilizerMotionApply]

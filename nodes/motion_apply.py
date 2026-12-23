@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from .motion_meta import MotionMeta, motion_meta_from_stabilization_warp, resolve_motion_meta
-from .stabilizer_utils import VideoContext, _compute_bounding_boxes, _ensure_rgb, _prepare_expand_transform
+from .stabilizer_utils import VideoContext, _compute_bounding_boxes, _prepare_expand_transform
 
 ApplyFramingMode = Literal["crop_and_pad", "crop", "expand", "pad"]
 ApplyInterpolation = Literal["bilinear", "bicubic"]
@@ -67,9 +67,8 @@ def _resolve_motion_for_context(meta: Dict[str, Any], context: VideoContext) -> 
     return resolve_motion_meta(meta)
 
 
-def _frame_border_value(context: VideoContext, padding_rgb: Tuple[int, int, int]) -> Any:
-    padding_array = np.array(padding_rgb, dtype=np.float32) / 255.0
-    return float(np.mean(padding_array)) if context.channels == 1 else padding_array.tolist()
+def _frame_border_value(padding_rgb: Tuple[int, int, int]) -> list[float]:
+    return (np.array(padding_rgb, dtype=np.float32) / 255.0).tolist()
 
 
 def _warp_with_matrices(
@@ -86,12 +85,12 @@ def _warp_with_matrices(
     frame_count = len(matrices)
     frames_out = np.empty((frame_count, out_h, out_w, 3), dtype=np.float32)
     masks_out = np.zeros((frame_count, out_h, out_w, 1), dtype=np.float32)
-    border_value = _frame_border_value(context, padding_rgb)
+    border_value = _frame_border_value(padding_rgb)
     ones = np.ones((context.height, context.width), dtype=np.float32)
 
     for idx, matrix in enumerate(matrices):
         matrix32 = np.asarray(matrix, dtype=np.float32)
-        warped = cv2.warpPerspective(
+        frames_out[idx] = cv2.warpPerspective(
             context.frames[idx],
             matrix32,
             output_size,
@@ -99,7 +98,6 @@ def _warp_with_matrices(
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=border_value,
         )
-        frames_out[idx] = _ensure_rgb(warped.astype(np.float32))
         context.frames[idx] = None  # type: ignore[assignment]  # release consumed source frame on large sequences
         if masks_zero:
             if progress_callback is not None:
@@ -114,9 +112,7 @@ def _warp_with_matrices(
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=0.0,
         )
-        mask = 1.0 - (content > 0.5).astype(np.float32)
-        mask[mask < 1e-3] = 0.0
-        masks_out[idx, ..., 0] = mask
+        masks_out[idx, ..., 0] = content <= 0.5
         if progress_callback is not None:
             progress_callback()
 
@@ -162,7 +158,7 @@ def _warp_with_motion_blur(
     frame_count = len(matrices)
     frames_out = np.empty((frame_count, out_h, out_w, 3), dtype=np.float32)
     masks_out = np.zeros((frame_count, out_h, out_w, 1), dtype=np.float32)
-    border_value = _frame_border_value(context, padding_rgb)
+    border_value = _frame_border_value(padding_rgb)
     ones = np.ones((context.height, context.width), dtype=np.float32)
     sample_count = int(np.clip(motion_blur_samples, 3, 33))
 
@@ -171,7 +167,7 @@ def _warp_with_motion_blur(
         coverage_accum = np.zeros((out_h, out_w), dtype=np.float32)
         for matrix in _blurred_matrix_samples(matrices, idx, motion_blur, sample_count):
             matrix32 = np.asarray(matrix, dtype=np.float32)
-            warped = cv2.warpPerspective(
+            frame_accum += cv2.warpPerspective(
                 context.frames[idx],
                 matrix32,
                 output_size,
@@ -179,7 +175,6 @@ def _warp_with_motion_blur(
                 borderMode=cv2.BORDER_CONSTANT,
                 borderValue=border_value,
             )
-            frame_accum += _ensure_rgb(warped.astype(np.float32))
             if not masks_zero:
                 coverage = cv2.warpPerspective(
                     ones,
@@ -318,106 +313,34 @@ def apply_motion(
     effective_framing = requested_framing
     motion_blur = float(np.clip(motion_blur, 0.0, 1.0))
     motion_blur_samples = int(np.clip(motion_blur_samples, 3, 33))
-    warp_fn = _warp_with_matrices if motion_blur <= 0.0 else _warp_with_motion_blur
-
-    if requested_framing == "crop_and_pad":
-        if motion_blur <= 0.0:
-            frames, masks = warp_fn(
-                context,
-                matrices,
-                output_size,
-                interp_flag,
-                padding_rgb,
-                progress_callback=progress_callback,
-            )
-        else:
-            frames, masks = warp_fn(
-                context,
-                matrices,
-                output_size,
-                interp_flag,
-                padding_rgb,
-                motion_blur,
-                motion_blur_samples,
-                progress_callback=progress_callback,
-            )
-    elif requested_framing == "crop":
+    masks_zero = False
+    if requested_framing == "crop":
         common = _common_valid_mask(motion.input_size, output_size, matrices, progress_callback=progress_callback)
         crop_matrix = _center_crop_matrix_from_common(common, output_size)
         if crop_matrix is None:
-            if motion_blur <= 0.0:
-                frames, masks = warp_fn(
-                    context,
-                    matrices,
-                    output_size,
-                    interp_flag,
-                    padding_rgb,
-                    progress_callback=progress_callback,
-                )
-            else:
-                frames, masks = warp_fn(
-                    context,
-                    matrices,
-                    output_size,
-                    interp_flag,
-                    padding_rgb,
-                    motion_blur,
-                    motion_blur_samples,
-                    progress_callback=progress_callback,
-                )
             result_meta["framing_fallback"] = "crop_and_pad"
             effective_framing = "crop_and_pad"
         else:
-            cropped_matrices = [crop_matrix @ matrix for matrix in matrices]
-            if motion_blur <= 0.0:
-                frames, masks = warp_fn(
-                    context,
-                    cropped_matrices,
-                    output_size,
-                    interp_flag,
-                    padding_rgb,
-                    masks_zero=True,
-                    progress_callback=progress_callback,
-                )
-            else:
-                frames, masks = warp_fn(
-                    context,
-                    cropped_matrices,
-                    output_size,
-                    interp_flag,
-                    padding_rgb,
-                    motion_blur,
-                    motion_blur_samples,
-                    masks_zero=True,
-                    progress_callback=progress_callback,
-                )
+            matrices = [crop_matrix @ matrix for matrix in matrices]
+            masks_zero = True
     elif requested_framing == "expand":
-        expanded_matrices, expanded_size = _expand_matrices(matrices, motion.input_size)
-        output_size = expanded_size
-        if motion_blur <= 0.0:
-            frames, masks = warp_fn(
-                context,
-                expanded_matrices,
-                output_size,
-                interp_flag,
-                padding_rgb,
-                progress_callback=progress_callback,
-            )
-        else:
-            frames, masks = warp_fn(
-                context,
-                expanded_matrices,
-                output_size,
-                interp_flag,
-                padding_rgb,
-                motion_blur,
-                motion_blur_samples,
-                progress_callback=progress_callback,
-            )
-    else:
+        matrices, output_size = _expand_matrices(matrices, motion.input_size)
+    elif requested_framing != "crop_and_pad":
         raise ValueError(
             f"Unsupported framing_mode {framing_mode!r}; expected 'crop_and_pad', 'crop', or 'expand'."
         )
+
+    frames, masks = _warp_with_motion_blur(
+        context,
+        matrices,
+        output_size,
+        interp_flag,
+        padding_rgb,
+        motion_blur,
+        motion_blur_samples,
+        masks_zero=masks_zero,
+        progress_callback=progress_callback,
+    )
 
     result_meta["motion_apply"] = {
         "input_size": [int(motion.input_size[0]), int(motion.input_size[1])],

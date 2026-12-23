@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from comfy_api.latest import ComfyExtension, io
+from comfy_api.latest import io
 
 from .shake_noise import STYLES, ShakeRecipe, generate_shake_motion_meta
-from .stabilizer_utils import _normalize_video_input, _resolve_fps
+from .stabilizer_utils import _normalize_video_input, _valid_fps
 
 JSONType = io.Custom("JSON")
 HANDHELD_DEFAULT = STYLES["handheld"]
@@ -41,7 +41,7 @@ class VideoStabilizerShakeGeneratorManual(io.ComfyNode):
                 min=1.0,
                 step=0.1,
                 display_name="Input FPS",
-                tooltip="Fallback frame rate when the input does not carry fps metadata.",
+                tooltip="Frame rate of the video, used to time the shake.",
             ),
             io.Float.Input("pan", default=HANDHELD_DEFAULT.pan, min=0.0, max=5.0, step=0.01, display_name="Pan"),
             io.Float.Input("tilt", default=HANDHELD_DEFAULT.tilt, min=0.0, max=5.0, step=0.01, display_name="Tilt"),
@@ -165,7 +165,6 @@ class VideoStabilizerShakeGeneratorManual(io.ComfyNode):
         seed: int,
     ) -> io.NodeOutput:
         context = _normalize_video_input(frames_context)
-        fps = _resolve_fps(context, frame_rate)
         recipe = ShakeRecipe(
             pan=pan,
             tilt=tilt,
@@ -184,7 +183,7 @@ class VideoStabilizerShakeGeneratorManual(io.ComfyNode):
             frame_count=len(context.frames),
             width=context.width,
             height=context.height,
-            fps=fps,
+            fps=_valid_fps(frame_rate),
             amount=amount,
             speed=speed,
             seed=seed,
@@ -192,10 +191,3 @@ class VideoStabilizerShakeGeneratorManual(io.ComfyNode):
             style="manual",
         )
         return io.NodeOutput({"motion_meta": motion_meta})
-
-
-class VideoStabilizerShakeGeneratorManualExtension(ComfyExtension):
-    """Extension entrypoint used by ComfyUI to discover the node."""
-
-    async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [VideoStabilizerShakeGeneratorManual]

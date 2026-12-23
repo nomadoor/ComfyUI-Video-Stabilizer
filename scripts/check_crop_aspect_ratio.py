@@ -176,6 +176,50 @@ def check_black_frame_keeps_mode(node_module: Any, frames: list[np.ndarray]) -> 
         raise AssertionError(f"{node_module.__name__}: a black frame changed the mode of other transitions: {modes}")
 
 
+def check_shots_are_stabilized_separately(node_module: Any, frames: list[np.ndarray]) -> None:
+    def stabilize(clip: list[np.ndarray], camera_lock: bool) -> Any:
+        context = node_module._normalize_video_input(clip)
+        return node_module._stabilize_frames(context, "crop_and_pad", "similarity", camera_lock, 1.0, 0.5, 0.6, (127, 127, 127), 24.0)
+
+    other = [frame[::-1, ::-1] for frame in frames]
+    for camera_lock in (False, True):
+        joined = stabilize([*frames, *other], camera_lock)
+        cuts = joined.meta["estimated_motion"]["scene_cuts"]
+        if cuts != [len(frames)]:
+            raise AssertionError(f"{node_module.__name__}: expected one cut at {len(frames)}, found {cuts}")
+        separate = [np.asarray(stabilize(clip, camera_lock).frames) for clip in (frames, other)]
+        if not np.array_equal(np.asarray(joined.frames), np.concatenate(separate)):
+            raise AssertionError(f"{node_module.__name__}: shots influence each other across a cut (camera_lock={camera_lock})")
+
+    def letterbox(frame: np.ndarray) -> np.ndarray:
+        return cv2.copyMakeBorder(frame, 20, 20, 0, 0, cv2.BORDER_CONSTANT, value=(0.0, 0.0, 0.0))
+
+    cuts = stabilize([letterbox(frame) for frame in (*frames, *other)], False).meta["estimated_motion"]["scene_cuts"]
+    if cuts != [len(frames)]:
+        raise AssertionError(f"{node_module.__name__}: expected one cut at {len(frames)} with black bars, found {cuts}")
+
+    motion = stabilize([*frames[:3], np.ones_like(frames[0]), *frames[4:]], False).meta["estimated_motion"]
+    if motion["scene_cuts"]:
+        raise AssertionError(f"{node_module.__name__}: a single white frame was taken for a cut: {motion['scene_cuts']}")
+    expected = stabilize(frames, False).meta["estimated_motion"]["path"]
+    if not np.allclose(motion["path"][4:], expected[4:], atol=0.2):
+        raise AssertionError(f"{node_module.__name__}: motion was lost over a single white frame")
+
+
+def check_fast_motion_is_not_a_cut() -> None:
+    from nodes.stabilizer_core import _find_breaks
+
+    cases = {
+        (0.9, 0.2, 0.9): [(1, 1)],  # cut
+        (0.9, 0.0, 0.1, 0.9): [(1, 2)],  # one odd frame
+        (0.9, 0.4, 0.3, 0.2, 0.9): [],  # fast motion over several frames
+        (0.6, 0.45, 0.6): [],
+    }
+    for similarities, expected in cases.items():
+        if _find_breaks(list(similarities)) != expected:
+            raise AssertionError(f"breaks for {similarities}: {_find_breaks(list(similarities))} != {expected}")
+
+
 def check_invalid_frame_rate_uses_default(node_module: Any, frames: list[np.ndarray]) -> None:
     def stabilize(frame_rate: float) -> np.ndarray:
         context = node_module._normalize_video_input(frames)
@@ -281,6 +325,8 @@ def main() -> int:
         check_black_frame_keeps_mode(module, frames)
         check_bright_frame_is_not_rescaled(module, frames)
         check_invalid_frame_rate_uses_default(module, frames)
+        check_shots_are_stabilized_separately(module, frames)
+    check_fast_motion_is_not_a_cut()
 
     print("Crop aspect-ratio and no-padding checks passed for helper, Classic, and Flow.")
     return 0

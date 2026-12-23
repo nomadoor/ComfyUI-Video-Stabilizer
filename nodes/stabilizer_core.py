@@ -46,6 +46,56 @@ def _attach_motion_meta(meta: Dict[str, Any], fps: float, source: str) -> Dict[s
     return meta
 
 
+# Alignment below this can be a cut, if the transitions around it align better by at least the margin.
+# Fast pans and passing objects also align badly, but over several transitions in a row.
+_CUT_SIMILARITY = 0.5
+_CUT_MARGIN = 0.25
+
+
+def _alignment_similarity(prev_gray: np.ndarray, curr_gray: np.ndarray, matrix: np.ndarray) -> float:
+    """Correlation of the two frames, unmoved or aligned with ``matrix``, whichever is higher."""
+    prev = cv2.GaussianBlur(prev_gray, (0, 0), 2)
+    curr = cv2.GaussianBlur(curr_gray, (0, 0), 2)
+    size = (prev.shape[1], prev.shape[0])
+    # Letterbox bars match in any two shots and would hide the cut between them.
+    x, y, w, h = cv2.boundingRect(cv2.compare(cv2.max(prev, curr), 20, cv2.CMP_GT))
+    if w == 0:
+        return 1.0  # black in both frames
+    picture = np.s_[y:y + h, x:x + w]
+
+    def correlation(a: np.ndarray, b: np.ndarray, valid: np.ndarray | None = None) -> float:
+        mean_a, std_a = (float(v[0, 0]) for v in cv2.meanStdDev(a, mask=valid))
+        mean_b, std_b = (float(v[0, 0]) for v in cv2.meanStdDev(b, mask=valid))
+        if std_a < 1.0 and std_b < 1.0:
+            return 1.0  # flat in both frames
+        if min(std_a, std_b) < 1e-3:
+            return 0.0
+        return (cv2.mean(a * b, mask=valid)[0] - mean_a * mean_b) / (std_a * std_b)
+
+    prev, curr = prev.astype(np.float32), curr.astype(np.float32)
+    unmoved = correlation(prev[picture], curr[picture])
+    valid = cv2.warpPerspective(np.full(prev.shape, 255, dtype=np.uint8), matrix, size, flags=cv2.INTER_NEAREST)[picture]
+    if cv2.countNonZero(valid) < 0.2 * valid.size:
+        return unmoved
+    return max(unmoved, correlation(cv2.warpPerspective(prev, matrix, size)[picture], curr[picture], valid))
+
+
+def _find_breaks(similarities: List[float]) -> List[Tuple[int, int]]:
+    """Return (first, last) transition indices of isolated drops: a cut, or the two sides of a single odd frame."""
+    breaks: List[Tuple[int, int]] = []
+    first = 0
+    while first < len(similarities):
+        last = first
+        while last < len(similarities) and similarities[last] < _CUT_SIMILARITY:
+            last += 1
+        if 1 <= last - first <= 2:
+            around = similarities[max(0, first - 1):first] + similarities[last:last + 1]
+            if min(around, default=1.0) > max(similarities[first:last]) + _CUT_MARGIN:
+                breaks.append((first, last - 1))
+        first = last + 1
+    return breaks
+
+
 def stabilize_frames(
     context: VideoContext,
     framing_mode: FramingMode,
@@ -113,11 +163,13 @@ def stabilize_frames(
     confidences: List[float] = []
     modes_used: List[TransformMode] = []
     pair_extras: List[Dict[str, float]] = []
+    similarities: List[float] = []
 
     for idx in range(1, len(frames)):
         # Every pair starts from the requested mode: a fallback on one featureless
         # frame (a fade, a black frame) must not lower the mode of the rest.
         matrix, used_mode, confidence, extras = estimate_pair(gray_frames[idx - 1], gray_frames[idx], transform_mode)
+        similarities.append(_alignment_similarity(gray_frames[idx - 1], gray_frames[idx], matrix))
         if working_size is not None:
             matrix = _rescale_transform_to_full(matrix, (context.width, context.height), working_size)
         matrices.append(matrix)
@@ -132,6 +184,26 @@ def stabilize_frames(
             progress_pending = 0
         _check_interrupt()
 
+    # Motion measured across a cut or a flash is meaningless and would bend the path around it.
+    scene_cuts: List[int] = []  # index of the first frame of each new shot
+    for first, last in _find_breaks(similarities):
+        for transition in range(first, last + 1):
+            matrices[transition] = np.eye(3, dtype=np.float32)
+            confidences[transition] = 0.0
+            delta_params[transition] = np.zeros_like(delta_params[transition])
+        if last > first:
+            before, after = gray_frames[first], gray_frames[last + 1]
+            matrix, used_mode, confidence, extras = estimate_pair(before, after, transform_mode)
+            _check_interrupt()
+            if _alignment_similarity(before, after, matrix) >= _CUT_SIMILARITY:
+                # The same shot continues after one odd frame: carry the motion over it.
+                if working_size is not None:
+                    matrix = _rescale_transform_to_full(matrix, (context.width, context.height), working_size)
+                matrices[last], modes_used[last], confidences[last], pair_extras[last] = matrix, used_mode, confidence, extras
+                delta_params[last] = _matrix_to_params(matrix, base_mode)
+                continue
+        scene_cuts.extend(range(first + 1, last + 2))
+
     del gray_frames  # grayscale copies are only needed during estimation
 
     path = np.zeros((len(frames), delta_params[0].shape[0]), dtype=np.float64)
@@ -143,10 +215,14 @@ def stabilize_frames(
 
     if camera_lock:
         smooth = max(smooth, 0.85)
-        target_path = np.zeros_like(path)
-    else:
-        smooth_path = _smooth_path(path, smooth, fps_effective)
-        target_path = path + strength * (smooth_path - path)
+    shots = list(zip([0, *scene_cuts], [*scene_cuts, len(path)]))
+    target_path = np.empty_like(path)
+    for start, end in shots:
+        shot = path[start:end]
+        if camera_lock:
+            target_path[start:end] = shot[0]
+        else:
+            target_path[start:end] = shot + strength * (_smooth_path(shot, smooth, fps_effective) - shot)
 
     diffs = target_path - path
     delta_params_full: List[np.ndarray] = [diff.copy() for diff in diffs]
@@ -196,6 +272,7 @@ def stabilize_frames(
                 ),
                 "estimated_motion": {
                     "per_transition": [],
+                    "scene_cuts": scene_cuts,
                     "path": path.tolist(),
                     "target_path": target_path.tolist(),
                     "target_path_effective": path.tolist(),
@@ -269,35 +346,35 @@ def stabilize_frames(
         if keep_fov_note:
             framing_meta["keep_fov_note"] = keep_fov_note
     elif framing_mode == "crop_and_pad":
-        x0 = float(np.max(mins[:, 0]))
-        y0 = float(np.max(mins[:, 1]))
-        x1 = float(np.min(maxs[:, 0]))
-        y1 = float(np.min(maxs[:, 1]))
-        intersection_w = max(1.0, x1 - x0)
-        intersection_h = max(1.0, y1 - y0)
-        center_x = (x0 + x1) * 0.5
-        center_y = (y0 + y1) * 0.5
-        frame_center_x = context.width * 0.5
-        frame_center_y = context.height * 0.5
-        offset_x = frame_center_x - center_x
-        offset_y = frame_center_y - center_y
-        translate_matrix = np.array(
-            [
-                [1.0, 0.0, offset_x],
-                [0.0, 1.0, offset_y],
-                [0.0, 0.0, 1.0],
-            ],
-            dtype=np.float32,
-        )
-        final_matrices = [translate_matrix @ mat for mat in apply_matrices]
-        framing_meta.update(
-            {
-                "safe_region_origin": [x0, y0],
-                "safe_region_size": [intersection_w, intersection_h],
-                "actual_content_ratio": min(intersection_w / context.width, intersection_h / context.height),
-                "center_offset": [offset_x, offset_y],
-            }
-        )
+        # Each shot is centred on its own; the metadata describes the one that keeps the least content.
+        final_matrices = []
+        shots_meta: List[Dict[str, Any]] = []
+        for start, end in shots:
+            x0, y0 = (float(v) for v in np.max(mins[start:end], axis=0))
+            x1, y1 = (float(v) for v in np.min(maxs[start:end], axis=0))
+            intersection_w = max(1.0, x1 - x0)
+            intersection_h = max(1.0, y1 - y0)
+            offset_x = context.width * 0.5 - (x0 + x1) * 0.5
+            offset_y = context.height * 0.5 - (y0 + y1) * 0.5
+            translate_matrix = np.array(
+                [
+                    [1.0, 0.0, offset_x],
+                    [0.0, 1.0, offset_y],
+                    [0.0, 0.0, 1.0],
+                ],
+                dtype=np.float32,
+            )
+            final_matrices.extend(translate_matrix @ mat for mat in apply_matrices[start:end])
+            shots_meta.append(
+                {
+                    "safe_region_origin": [x0, y0],
+                    "safe_region_size": [intersection_w, intersection_h],
+                    "actual_content_ratio": min(intersection_w / context.width, intersection_h / context.height),
+                    "center_offset": [offset_x, offset_y],
+                    "min_content_ratio": _min_content_ratio(mins[start:end], maxs[start:end], context.width, context.height),
+                }
+            )
+        framing_meta.update(min(shots_meta, key=lambda shot_meta: shot_meta["actual_content_ratio"]))
     else:
         translate_matrix, output_size = _prepare_expand_transform(mins, maxs)
         final_matrices = [translate_matrix @ mat for mat in apply_matrices]
@@ -392,6 +469,7 @@ def stabilize_frames(
                 }
                 for idx, (mode, confidence, extras, matrix) in enumerate(zip(modes_used, confidences, pair_extras, matrices))
             ],
+            "scene_cuts": scene_cuts,
             "path": path.tolist(),
             "target_path": target_path.tolist(),
             "target_path_effective": effective_target_path.tolist(),

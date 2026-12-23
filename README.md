@@ -44,6 +44,8 @@ Main parameters:
 | `keep_fov` | How much field of view to sacrifice in `crop`-style modes. `1.0` means no zoom, `0.0` allows maximum zoom. |
 | `padding_color` | The fill color for padded areas. |
 
+Videos that contain cuts can be fed in as they are: each shot is stabilized on its own. Dissolves and other gradual transitions are not detected as cuts.
+
 ### Restoring stabilized shake
 
 The `meta` output of `Classic` / `Flow` records the exact camera motion that was removed. Connect it to `Video Stabilizer Motion Apply` and the same motion can be reproduced.

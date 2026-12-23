@@ -404,6 +404,12 @@ def main() -> int:
     if progress_ticks != len(frames) + len(frames) * 7:
         raise AssertionError(f"crop motion blur progress tick count mismatch: {progress_ticks}")
 
+    cut_meta = {**blur_meta, "estimated_motion": {"scene_cuts": [1, 2]}}
+    blurred = apply_motion(_normalize_video_input(frames), cut_meta, (127, 127, 127), motion_blur=0.5, motion_blur_samples=7)
+    sharp = apply_motion(_normalize_video_input(frames), cut_meta, (127, 127, 127))
+    if not np.allclose(blurred.frames, sharp.frames, atol=1e-5):
+        raise AssertionError("motion blur must not sample motion across a cut")
+
     shift = np.array([[1.0, 0.0, 60.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
     fallback_meta = {
         "motion_meta": build_motion_meta_v2(

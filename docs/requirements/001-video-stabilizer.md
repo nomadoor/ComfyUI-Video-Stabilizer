@@ -92,7 +92,13 @@ Last updated: 2025‑11‑03 (UTC+9)
 
    * Parameterize similarity as `[θ, log s, tx, ty]` to avoid compounding matrix drift
    * Use Huber/L1 robust fitting; use second‑difference regularization and a drift term
-6. **Borders & padding**
+6. **Cuts**
+
+   * Detect hard cuts; smooth, lock and (in `crop_and_pad`) recenter each shot independently. `crop` zoom and `expand` canvas size stay shared by all shots
+   * A single odd frame (black or white flash) inside a shot is not a cut: carry the motion over it
+   * Black bars at the edges are left out of the comparison
+   * `meta.estimated_motion.scene_cuts` lists the first frame index of each new shot
+7. **Borders & padding**
 
    * Pad regions are always `mask=1` and **excluded** from feature tracking / flow estimation
 

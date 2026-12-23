@@ -119,14 +119,16 @@ def _warp_with_matrices(
     return frames_out, masks_out
 
 
-def _blurred_matrix_samples(matrices: list[np.ndarray], idx: int, motion_blur: float, sample_count: int) -> list[np.ndarray]:
-    if len(matrices) <= 1:
-        return [matrices[idx]]
+def _blurred_matrix_samples(
+    matrices: list[np.ndarray], idx: int, motion_blur: float, sample_count: int, scene_cuts: list[int]
+) -> list[np.ndarray]:
     base = np.asarray(matrices[idx], dtype=np.float64)
-    if idx < len(matrices) - 1:
+    if idx + 1 < len(matrices) and idx + 1 not in scene_cuts:
         delta = np.asarray(matrices[idx + 1], dtype=np.float64) - base
-    else:
+    elif idx > 0 and idx not in scene_cuts:
         delta = base - np.asarray(matrices[idx - 1], dtype=np.float64)
+    else:
+        delta = np.zeros_like(base)  # a shot of one frame has no motion to blur
     ts = np.linspace(0.0, float(motion_blur), int(sample_count), dtype=np.float64)
     return [base + delta * t for t in ts]
 
@@ -139,6 +141,7 @@ def _warp_with_motion_blur(
     padding_rgb: Tuple[int, int, int],
     motion_blur: float,
     motion_blur_samples: int,
+    scene_cuts: list[int],
     *,
     masks_zero: bool = False,
     progress_callback: ProgressCallback | None = None,
@@ -165,7 +168,7 @@ def _warp_with_motion_blur(
     for idx in range(frame_count):
         frame_accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
         coverage_accum = np.zeros((out_h, out_w), dtype=np.float32)
-        for matrix in _blurred_matrix_samples(matrices, idx, motion_blur, sample_count):
+        for matrix in _blurred_matrix_samples(matrices, idx, motion_blur, sample_count, scene_cuts):
             matrix32 = np.asarray(matrix, dtype=np.float32)
             frame_accum += cv2.warpPerspective(
                 context.frames[idx],
@@ -338,6 +341,7 @@ def apply_motion(
         padding_rgb,
         motion_blur,
         motion_blur_samples,
+        meta.get("estimated_motion", {}).get("scene_cuts", []),
         masks_zero=masks_zero,
         progress_callback=progress_callback,
     )

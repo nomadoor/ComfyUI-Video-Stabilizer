@@ -96,6 +96,7 @@ Last updated: 2025‑11‑03 (UTC+9)
 
    * Detect hard cuts; smooth, lock and (in `crop_and_pad`) recenter each shot independently. `crop` zoom and `expand` canvas size stay shared by all shots
    * A single odd frame (black or white flash) inside a shot is not a cut: carry the motion over it
+   * Black bars at the edges are left out of the comparison
    * `meta.estimated_motion.scene_cuts` lists the first frame index of each new shot
 7. **Borders & padding**
 

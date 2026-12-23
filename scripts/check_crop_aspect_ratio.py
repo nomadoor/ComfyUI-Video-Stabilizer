@@ -191,10 +191,19 @@ def check_shots_are_stabilized_separately(node_module: Any, frames: list[np.ndar
         if not np.array_equal(np.asarray(joined.frames), np.concatenate(separate)):
             raise AssertionError(f"{node_module.__name__}: shots influence each other across a cut (camera_lock={camera_lock})")
 
-    flash = [*frames[:3], np.ones_like(frames[0]), *frames[4:]]
-    found = stabilize(flash, False).meta["estimated_motion"]["scene_cuts"]
-    if found:
-        raise AssertionError(f"{node_module.__name__}: a single white frame was taken for a cut: {found}")
+    def letterbox(frame: np.ndarray) -> np.ndarray:
+        return cv2.copyMakeBorder(frame, 20, 20, 0, 0, cv2.BORDER_CONSTANT, value=(0.0, 0.0, 0.0))
+
+    cuts = stabilize([letterbox(frame) for frame in (*frames, *other)], False).meta["estimated_motion"]["scene_cuts"]
+    if cuts != [len(frames)]:
+        raise AssertionError(f"{node_module.__name__}: expected one cut at {len(frames)} with black bars, found {cuts}")
+
+    motion = stabilize([*frames[:3], np.ones_like(frames[0]), *frames[4:]], False).meta["estimated_motion"]
+    if motion["scene_cuts"]:
+        raise AssertionError(f"{node_module.__name__}: a single white frame was taken for a cut: {motion['scene_cuts']}")
+    expected = stabilize(frames, False).meta["estimated_motion"]["path"]
+    if not np.allclose(motion["path"][4:], expected[4:], atol=0.2):
+        raise AssertionError(f"{node_module.__name__}: motion was lost over a single white frame")
 
 
 def check_fast_motion_is_not_a_cut() -> None:

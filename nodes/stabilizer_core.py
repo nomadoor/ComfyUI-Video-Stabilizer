@@ -54,24 +54,30 @@ _CUT_MARGIN = 0.25
 
 def _alignment_similarity(prev_gray: np.ndarray, curr_gray: np.ndarray, matrix: np.ndarray) -> float:
     """Correlation of the two frames, unmoved or aligned with ``matrix``, whichever is higher."""
+    prev = cv2.GaussianBlur(prev_gray, (0, 0), 2)
+    curr = cv2.GaussianBlur(curr_gray, (0, 0), 2)
+    size = (prev.shape[1], prev.shape[0])
+    # Letterbox bars match in any two shots and would hide the cut between them.
+    x, y, w, h = cv2.boundingRect(cv2.compare(cv2.max(prev, curr), 20, cv2.CMP_GT))
+    if w == 0:
+        return 1.0  # black in both frames
+    picture = np.s_[y:y + h, x:x + w]
 
     def correlation(a: np.ndarray, b: np.ndarray, valid: np.ndarray | None = None) -> float:
         mean_a, std_a = (float(v[0, 0]) for v in cv2.meanStdDev(a, mask=valid))
         mean_b, std_b = (float(v[0, 0]) for v in cv2.meanStdDev(b, mask=valid))
         if std_a < 1.0 and std_b < 1.0:
-            return 1.0  # two flat frames, e.g. a held black screen
+            return 1.0  # flat in both frames
         if min(std_a, std_b) < 1e-3:
             return 0.0
         return (cv2.mean(a * b, mask=valid)[0] - mean_a * mean_b) / (std_a * std_b)
 
-    prev = cv2.GaussianBlur(prev_gray, (0, 0), 2).astype(np.float32)
-    curr = cv2.GaussianBlur(curr_gray, (0, 0), 2).astype(np.float32)
-    size = (prev.shape[1], prev.shape[0])
-    valid = cv2.warpPerspective(np.full(prev.shape, 255, dtype=np.uint8), matrix, size, flags=cv2.INTER_NEAREST)
-    unmoved = correlation(prev, curr)
+    prev, curr = prev.astype(np.float32), curr.astype(np.float32)
+    unmoved = correlation(prev[picture], curr[picture])
+    valid = cv2.warpPerspective(np.full(prev.shape, 255, dtype=np.uint8), matrix, size, flags=cv2.INTER_NEAREST)[picture]
     if cv2.countNonZero(valid) < 0.2 * valid.size:
         return unmoved
-    return max(unmoved, correlation(cv2.warpPerspective(prev, matrix, size), curr, valid))
+    return max(unmoved, correlation(cv2.warpPerspective(prev, matrix, size)[picture], curr[picture], valid))
 
 
 def _find_breaks(similarities: List[float]) -> List[Tuple[int, int]]:
@@ -188,6 +194,7 @@ def stabilize_frames(
         if last > first:
             before, after = gray_frames[first], gray_frames[last + 1]
             matrix, used_mode, confidence, extras = estimate_pair(before, after, transform_mode)
+            _check_interrupt()
             if _alignment_similarity(before, after, matrix) >= _CUT_SIMILARITY:
                 # The same shot continues after one odd frame: carry the motion over it.
                 if working_size is not None:
@@ -364,6 +371,7 @@ def stabilize_frames(
                     "safe_region_size": [intersection_w, intersection_h],
                     "actual_content_ratio": min(intersection_w / context.width, intersection_h / context.height),
                     "center_offset": [offset_x, offset_y],
+                    "min_content_ratio": _min_content_ratio(mins[start:end], maxs[start:end], context.width, context.height),
                 }
             )
         framing_meta.update(min(shots_meta, key=lambda shot_meta: shot_meta["actual_content_ratio"]))
